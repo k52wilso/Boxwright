@@ -2,8 +2,9 @@
 
 An AI-agent-driven storage room simulation. A small SVG character lives in a
 warehouse room, and an AI agent decides what he does next — move boxes,
-climb the ladder, leave the room, come back. The project exists primarily
-as a full-stack + system design learning exercise, not a production app.
+climb the ladder, leave the room, come back. It's a real product, scoped
+medium — a full-stack + system design learning exercise, but built with
+the same care as a shippable app, not a throwaway backend demo.
 
 ## Why this project exists
 
@@ -25,7 +26,9 @@ Three layers, deliberately decoupled:
 1. **Frontend (character + room renderer)**
    Renders the SVG room and character. Consumes a queue of *actions* and
    animates them. Has zero knowledge of *why* an action was chosen — only
-   *what* to render. State machine: idle / walking / climbing / carrying.
+   *what* to render. Sprite state machine: `idle`, `walk`, `climb`,
+   `carry_idle`, `carry_walk` (walking while holding an item combines
+   stride legs + held box).
 2. **Backend (world state + orchestration)**
    Owns the source of truth for room state (character position, item
    locations, task history). Exposes an API. Runs the agent loop. Validates
@@ -47,36 +50,61 @@ The agent must only ever emit actions from this fixed set. This is the API
 between backend and frontend:
 
 ```
-MOVE_TO      { target: "shelf_1" | "shelf_2" | ... | "door" | "ladder" }
+MOVE_TO      { target: slot_id }   // e.g. "shelf1_slot_a", "loft_slot_b", "door", "ladder"
 PICK_UP      { item_id }
-PUT_DOWN     { item_id, location }
-CLIMB        { target: "ladder_top" }
+PUT_DOWN     { item_id, target: slot_id }
+CLIMB        { target: "loft" }
 DESCEND
 EXIT_ROOM
 ENTER_ROOM
 IDLE         { duration_ms }
 ```
 
+Locations are fixed, named **slots** with limited capacity, not freeform
+arrays — matching the room layout from Claude Design: `shelf1_slot_a/b`
+(single-tier), `shelf2_slot_a-d` (two-tier), `loft_slot_a/b`, and `door`.
+Each slot holds at most one item.
+
 Extend this list deliberately and update both frontend + backend together
 when you do — don't let the frontend infer new action types on its own.
+
+## Item types
+
+Six items, each a rounded box with a distinct lid-stripe color + icon so
+color and silhouette both disambiguate at a glance:
+
+| item_id         | color      | icon           |
+|------------------|-----------|----------------|
+| `gear_box`       | blue      | gear/notch     |
+| `bolt_crate`     | gray      | hex-bolt       |
+| `wire_spool`     | amber     | zigzag         |
+| `produce_crate`  | sage green| circle + stem  |
+| `chem_drum`      | rust      | diamond        |
+| `fabric_bale`    | plum      | wave           |
 
 ## World state (rough shape)
 
 ```json
 {
   "character": {
-    "location": "shelf_2",
-    "holding": "box_a",
+    "location": "shelf2_slot_b",
+    "holding": "gear_box",
     "state": "idle"
   },
-  "shelves": {
-    "shelf_1": ["box_b"],
-    "shelf_2": [],
-    "shelf_3": ["box_c", "box_d"]
+  "slots": {
+    "shelf1_slot_a": "bolt_crate",
+    "shelf1_slot_b": null,
+    "shelf2_slot_a": null,
+    "shelf2_slot_b": null,
+    "shelf2_slot_c": "wire_spool",
+    "shelf2_slot_d": "chem_drum",
+    "loft_slot_a": "fabric_bale",
+    "loft_slot_b": null,
+    "door": null
   },
-  "outside": ["box_e"],
+  "outside": ["produce_crate"],
   "history": [
-    { "action": "MOVE_TO", "target": "shelf_3", "reasoning": "..." }
+    { "action": "MOVE_TO", "target": "shelf2_slot_c", "reasoning": "..." }
   ]
 }
 ```
@@ -110,11 +138,14 @@ Two decisions to make deliberately rather than defaulting into:
 
 ## v1 feature scope
 
-- One room: a handful of shelves, a door, a ladder
-- 5–8 distinct item types that can be moved around
-- Agent generates one task at a time (e.g. "bring box_a from shelf_2 to
-  the door"), it gets carried out, then the agent is consulted again
-- Simple "agent log" panel showing recent decisions + reasoning
+- One room: a single-tier shelf, a two-tier shelf, a loft (reached by
+  ladder), and a door
+- 6 distinct item types that can be moved around (see Item types)
+- Agent generates one task at a time (e.g. "bring gear_box from
+  shelf2_slot_c to the door"), it gets carried out, then the agent is
+  consulted again
+- Floating "agent log" card overlapping the room (bottom-right), newest
+  entry on top, decoupled from the room canvas so it scrolls independently
 - Polling-based sync between backend and frontend
 
 ## Explicit non-goals for v1
@@ -126,9 +157,10 @@ Two decisions to make deliberately rather than defaulting into:
 
 ## Suggested build sequence
 
-1. Nail this spec — action vocabulary + state shape — before writing code.
-2. Mock the room layout and character sprite states in Claude Design,
-   since that clarifies which actions actually need to exist.
+1. Mock the room layout and character sprite states in Claude Design first
+   — the UX drives what actions and states actually need to exist.
+2. Nail the spec — action vocabulary + state shape — based on that design,
+   before writing code.
 3. Scaffold backend and frontend as separate concerns in Claude Code:
    - Backend: state store, validation layer, API endpoints
    - Frontend: animation queue consumer, SVG character state machine
